@@ -1,0 +1,111 @@
+# Upmerge FAIRDOM-SEEK into LDH and create a new release (agent workflow)
+
+Reusable prompt for pulling an upstream FAIRDOM-SEEK point release (e.g. **v1.18.6**)
+into the [nfdi4health/ldh](https://github.com/nfdi4health/ldh) repo and shipping it
+as a new LDH release (e.g. **v0.3.9**). Mirrors how v0.3.4–v0.3.9 were actually produced.
+
+Usage: ask the agent *"Upmerge with SEEK vX.Y.Z and create a new release."*
+The agent does every step below via `git` + `gh` (authenticated as `fmeineke`).
+
+## 1. Two version numbers
+
+| File | Purpose | Example |
+|------|---------|---------|
+| `config/version.yml` | SEEK (upstream) version, taken over from the merge | `1.18.6` |
+| `config/ldh_version.yml` | LDH release version (`version: 'v0.3.9'`), shown in footer | `v0.3.9` |
+
+Footer rendering: `app/helpers/application_helper.rb` → `ldh_version_text` reads
+`config/ldh_version.yml`, displayed via `app/views/layouts/_footer.html.erb`.
+The LDH `v0.x.y` appears only there and as a git tag.
+
+## 2. Remotes / conventions
+
+- `origin` = `nfdi4health/ldh`, `SEEK` = `seek4science/seek`.
+- One merge branch per release: `merge-seek1.18.6` → PR "Merge seek1.18.6" → `main`.
+  History: PR #90→v0.3.4, #92→v0.3.5, #93→v0.3.6, #95→v0.3.7, #96→v0.3.8, #97→v0.3.9.
+- LDH customizations (CSH publishing in `projects_controller.rb`, MDS entry mask,
+  `MetadataFetchController`, funder logos, Docker setup, `ldh_version.yml`) live in
+  non-colliding regions and survive the three-way merge unchanged.
+- **Environment-only local tweaks must NOT be committed:** `docker-compose.yml`
+  (host port `3005:3000`) and `docker-compose.build.yml` (`seek_workers` image) are
+  modified in the working tree here. Keep them uncommitted during the whole flow.
+
+## 3. Steps (agent executes all)
+
+**Preflight**
+```bash
+git fetch origin && git checkout main && git pull --ff-only
+git config user.name/user.email   # if unset: "Frank Meineke" / frank.meineke@imise.uni-leipzig.de
+git fetch SEEK seek-1.18 tag v1.18.6    # tag and seek-1.18 head are the same commit (verify with git ls-remote)
+```
+
+**Merge branch**
+```bash
+git switch -c merge-seek1.18.6 main
+git merge --no-commit SEEK/seek-1.18    # expect: clean, zero conflicts
+```
+Verify the staged delta vs `main` is byte-identical to the upstream patch
+(`git diff <old-upstream-tag> <new-upstream-tag>`), i.e. no LDH-only files are
+touched. Commit as a merge, then bump LDH version as its own commit:
+```bash
+git commit -m "Merge remote-tracking branch 'seek/seek-1.18' into merge-seek1.18.6"
+# config/ldh_version.yml: v0.3.8 -> v0.3.9
+git commit -m "update ldh version"
+```
+(Upstream uploads typically only touch a handful of controllers/tests and
+`config/version.yml`. 1.18.5→1.18.6 example: visibility gating for asset versions
+across `content_blobs`/`git`/`models`/GA4GH TRS controllers, removal of people
+`get_work_group`, authorization fix in samples `filter`, plus tests.)
+
+**PR → main**
+```bash
+git push -u origin merge-seek1.18.6
+gh pr create --base main --head merge-seek1.18.6 --title "Merge seek1.18.6" --body "<summary>"
+gh pr checks <n> --watch   # let the repo "Tests" workflow pass
+gh pr merge <n> --merge    # merge commit; keeps history (merge, not squash)
+```
+
+**Release**
+```bash
+gh release create v0.3.9 main --title v0.3.9 --notes "$(cat <<'EOF'
+## What's Changed
+- Merge seek1.18.6 by @fmeineke in #97
+
+**Full Changelog**: https://github.com/nfdi4health/ldh/compare/v0.3.8...v0.3.9
+
+### Contributors
+- @fmeineke
+EOF
+)"
+```
+Tag `v0.3.9` is created by the release itself on the merged `main` commit; source
+`.zip`/`.tar.gz` assets are auto-generated.
+
+**Verification**
+- `.github/workflows/docker-image.yml` (trigger `release: published`) builds and
+  pushes `ghcr.io/nfdi4health/ldh:v0.3.9`. Confirm the package exists.
+- App footer shows `(LDH: v0.3.9)`.
+
+## 4. Cheat-sheet
+
+```bash
+git fetch origin && git checkout main && git pull --ff-only
+git fetch SEEK seek-1.18 tag v1.18.6
+git switch -c merge-seek1.18.6 main
+git merge --no-commit SEEK/seek-1.18          # clean merge; verify LDH code intact
+git commit -m "Merge remote-tracking branch 'seek/seek-1.18' into merge-seek1.18.6"
+# config/ldh_version.yml -> v0.3.9
+git commit -m "update ldh version"
+git push -u origin merge-seek1.18.6
+gh pr create --base main --head merge-seek1.18.6 --title "Merge seek1.18.6"
+gh pr checks <n> --watch && gh pr merge <n> --merge
+gh release create v0.3.9 main --title v0.3.9 --notes \
+  "## What's Changed\n- Merge seek1.18.6 by @fmeineke in #<n>\n\n**Full Changelog**: https://github.com/nfdi4health/ldh/compare/v0.3.8...v0.3.9\n\n### Contributors\n- @fmeineke"
+# verify ghcr.io/nfdi4health/ldh:v0.3.9 after release CI
+```
+
+## 5. Key files
+
+- `config/version.yml` — SEEK version (from merge). · `config/ldh_version.yml` — LDH version (bumped per release).
+- `app/helpers/application_helper.rb` + `app/views/layouts/_footer.html.erb` — footer version display.
+- `.github/workflows/docker-image.yml` — builds/pushes `ghcr.io/...` image on release.
